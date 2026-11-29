@@ -71,7 +71,8 @@ class Contact(BaseModel):
 
 class ContactMessage(BaseModel):
     name = models.CharField(max_length=100, verbose_name=_("Name"))
-    phone = PhoneNumberField(region="IR", verbose_name=_("Phone number"))
+    email = models.EmailField(max_length=254, null=True, blank=True, verbose_name=_("Email"))
+    phone = PhoneNumberField(region="IR", null=True, blank=True, verbose_name=_("Phone number"))
     subject = models.CharField(max_length=100, verbose_name=_("Subject"))
     message = models.TextField(verbose_name=_("Message"))
     is_read = models.BooleanField(default=False, verbose_name=_("Read"))
