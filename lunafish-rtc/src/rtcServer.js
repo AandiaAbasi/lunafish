@@ -205,7 +205,7 @@ async function createRtcServer(config) {
   });
 
   function send(ws, payload) {
-    ws.send(JSON.stringify(payload));
+    if (ws.readyState === 1) ws.send(JSON.stringify(payload));
   }
 
   function getPeer(ws) {
@@ -358,14 +358,13 @@ async function createRtcServer(config) {
 
     const snapshot = serializePeer(peer);
     const roomId = peer.roomId;
+    peer.generation += 1;
     closePeerMedia(peer, ws);
     removePeerFromRoom(peer);
 
-    try {
-      await postPresenceEvent(config, 'participant_left', peer);
-    } catch (error) {
+    const presence = postPresenceEvent(config, 'participant_left', peer).catch(error => {
       console.error('participant_left callback failed', error);
-    }
+    });
 
     peer.roomId = null;
     peer.callId = null;
@@ -380,6 +379,7 @@ async function createRtcServer(config) {
       event: eventName || 'peerLeft',
       data: snapshot
     });
+    await presence;
   }
 
   function getObservabilitySummary() {
@@ -483,6 +483,7 @@ async function createRtcServer(config) {
       userId: null,
       sessionId: null,
       joinedAt: null,
+      generation: 0,
       tokenClaims: null,
       permissions: normalizePermissions(),
       transportState: {
@@ -514,6 +515,8 @@ async function createRtcServer(config) {
         msg = JSON.parse(raw.toString());
         const { action, requestId, data = {} } = msg;
         const currentPeer = getPeer(ws);
+        const generation = currentPeer.generation;
+        const stillCurrent = () => peers.get(ws) === currentPeer && ws.readyState === 1 && currentPeer.generation === generation;
 
         if (action === 'joinRoom') {
           const claims = verifyRtcToken(data.token, config.rtcJwtSecret);
@@ -523,6 +526,7 @@ async function createRtcServer(config) {
             await leaveCurrentRoom(currentPeer, ws, 'peerLeft');
           }
 
+          if (peers.get(ws) !== currentPeer || ws.readyState !== 1) return;
           currentPeer.roomId = roomId;
           currentPeer.callId = String(claims.call_id);
           currentPeer.callType = String(claims.call_type);
@@ -622,7 +626,16 @@ async function createRtcServer(config) {
           }
           // Send transport is always allowed — permissions are checked at produce time
 
+          if (!['send', 'recv'].includes(data.direction)) throw new Error('invalid transport direction');
+          const existing = getTransport(currentPeer, data.direction);
+          if (existing && !existing.closed) return send(ws, { requestId, ok: true, data: serializeTransport(existing) });
           const transport = await createWebRtcTransport();
+          if (!stillCurrent()) { transport.close(); return; }
+          const concurrent = getTransport(currentPeer, data.direction);
+          if (concurrent && !concurrent.closed) {
+            transport.close();
+            return send(ws, { requestId, ok: true, data: serializeTransport(concurrent) });
+          }
           currentPeer.transportState[data.direction] = {
             id: transport.id,
             iceState: transport.iceState || null,
@@ -639,12 +652,12 @@ async function createRtcServer(config) {
 
           if (typeof transport.on === 'function') {
             transport.on('icestatechange', (state) => {
-              currentPeer.transportState[data.direction].iceState = state;
+              if (getTransport(currentPeer, data.direction) === transport && currentPeer.transportState[data.direction]) currentPeer.transportState[data.direction].iceState = state;
             });
           }
 
           transport.on('dtlsstatechange', (state) => {
-            currentPeer.transportState[data.direction].dtlsState = state;
+            if (getTransport(currentPeer, data.direction) === transport && currentPeer.transportState[data.direction]) currentPeer.transportState[data.direction].dtlsState = state;
             if (state === 'closed') {
               transport.close();
             }
@@ -691,6 +704,7 @@ async function createRtcServer(config) {
             kind: data.kind,
             rtpParameters: data.rtpParameters
           });
+          if (!stillCurrent()) { producer.close(); return; }
           counters.produces += 1;
 
           currentPeer.producers.set(producer.id, producer);
@@ -823,11 +837,13 @@ async function createRtcServer(config) {
             rtpCapabilities: data.rtpCapabilities,
             paused: true
           });
+          if (!stillCurrent()) { consumer.close(); return; }
           counters.consumes += 1;
 
           currentPeer.consumers.set(consumer.id, consumer);
 
           consumer.on('transportclose', () => {
+            currentPeer.consumers.delete(consumer.id);
             consumer.close();
           });
 
@@ -944,9 +960,9 @@ async function createRtcServer(config) {
 
     ws.on('close', () => {
       counters.wsConnectionsClosed += 1;
-      leaveCurrentRoom(peer, ws, 'peerLeft').finally(() => {
-        peers.delete(ws);
-      });
+      peers.delete(ws);
+      peer.generation += 1;
+      void leaveCurrentRoom(peer, ws, 'peerLeft').catch(error => console.error('peer cleanup failed', error));
     });
   });
 
