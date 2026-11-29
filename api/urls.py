@@ -2,7 +2,7 @@
 API URLs - All mobile/app API endpoints
 """
 from django.urls import path, re_path
-from . import views
+from . import views, batch_booking_views
 from .account_deletion import DeleteAccountAPIView
 
 app_name = 'api'
@@ -72,6 +72,10 @@ urlpatterns = [
     
     # ========== Class Booking (خرید کلاس) ==========
     path('class-booking/create/', views.CreateClassBookingAPIView.as_view(), name='class_booking_create'),
+    path('class-booking/batch/create/', batch_booking_views.CreateBatchBookingAPIView.as_view(), name='batch_booking_create'),
+    path('class-booking/batch/<int:batch_id>/initiate-payment/', batch_booking_views.InitiateBatchPaymentAPIView.as_view(), name='batch_booking_initiate'),
+    path('class-booking/batch/<int:batch_id>/payment-status/', batch_booking_views.BatchPaymentStatusAPIView.as_view(), name='batch_booking_status'),
+    path('class-booking/batch/payment/callback/', batch_booking_views.BatchPaymentCallbackAPIView.as_view(), name='batch_booking_callback'),
     path('my-bookings/', views.StudentBookingsListAPIView.as_view(), name='student_bookings_list'),
     path('teacher/bookings/', views.TeacherBookingsListAPIView.as_view(), name='teacher_bookings_list'),
     path('class-booking/<int:id>/status/', views.UpdateBookingStatusAPIView.as_view(), name='booking_status_update'),

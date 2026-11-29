@@ -267,7 +267,27 @@ class CourseEnrollment(BaseModel):
 
 
 
+class ClassBookingBatch(BaseModel):
+    """One checkout for independent class bookings of the same teaching subject."""
+    student = models.ForeignKey(User, on_delete=models.PROTECT, related_name='class_booking_batches')
+    subject = models.ForeignKey(TeachingSubject, on_delete=models.PROTECT, related_name='booking_batches')
+    total_amount = models.DecimalField(max_digits=18, decimal_places=2)
+    payment_status = models.CharField(max_length=20, choices=[
+        ('not_paid', _('پرداخت نشده')),
+        ('paid', _('پرداخت شده')),
+        ('failed', _('ناموفق')),
+    ], default='not_paid')
+    track_id = models.CharField(max_length=255, null=True, blank=True, unique=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = _("خرید گروهی جلسات")
+        verbose_name_plural = _("خریدهای گروهی جلسات")
+
+
 class ClassBooking(BaseModel):
+    batch = models.ForeignKey(ClassBookingBatch, on_delete=models.PROTECT, null=True, blank=True,
+                              related_name='bookings', verbose_name=_("خرید گروهی"))
     availability = models.OneToOneField(TeacherAvailability, on_delete=models.PROTECT, verbose_name=_("دسترسی"))
     teacher = models.ForeignKey(User, on_delete=models.PROTECT, related_name='booked_classes', verbose_name=_("معلم"))
     student = models.ForeignKey(User, on_delete=models.PROTECT, related_name='classes', verbose_name=_("دانش‌آموز"))
