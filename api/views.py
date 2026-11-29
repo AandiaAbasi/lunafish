@@ -32,6 +32,7 @@ import logging
 from account.serializers import *
 from account.services import *
 from account.models import OTP, VerificationToken, ParentProfile, User
+from account.notification_sms import notify_teacher_purchase
 from classroom.models import (
     ClassBooking, StudentTransaction, TeacherAvailability, TeachingSubject, Attendance,
     Package, PackageInstallment, StudentPackageEnrollment, StudentPackagePayment
@@ -3505,6 +3506,8 @@ class InitiatePaymentAPIView(APIView):
                     locked_booking.paid_amount = Decimal('0')
                     locked_booking.paid_at = timezone.now()
                     locked_booking.save()
+                    if not locked_booking.enrollment_id:
+                        notify_teacher_purchase(locked_booking.student, locked_booking.teacher)
                     StudentTransaction.objects.get_or_create(
                         student=locked_booking.student,
                         transaction_type='class_payment',
@@ -3734,6 +3737,8 @@ class PaymentCallbackAPIView(APIView):
                     booking.payment_ref = str(track_id)
                     booking.paid_at = timezone.now()
                     booking.save()
+                    if not booking.enrollment_id:
+                        notify_teacher_purchase(booking.student, booking.teacher)
 
                     ClassRevenue.objects.get_or_create(
                         booking=booking,
@@ -11515,13 +11520,16 @@ class VerifyPackagePaymentAPIView(APIView):
                     'installment', 'enrollment'
                 ).get(pk=payment_record.pk)
 
+                enrollment = StudentPackageEnrollment.objects.select_for_update().get(pk=payment_record.enrollment_id)
                 if payment_record.payment_status != 'paid':
+                    first_purchase = not enrollment.installment_payments.filter(payment_status='paid').exists()
                     payment_record.payment_status = 'paid'
                     payment_record.payment_ref = ref_number or str(track_id)
                     payment_record.amount_paid = payment_record.installment.amount
                     payment_record.save()
+                    if first_purchase:
+                        notify_teacher_purchase(enrollment.student, enrollment.package.teacher)
 
-                enrollment = payment_record.enrollment
                 if not enrollment.installment_payments.exclude(payment_status='paid').exists():
                     enrollment.status = 'completed'
                     enrollment.save(update_fields=['status'])
@@ -12293,11 +12301,13 @@ class EnrollCourseView(APIView):
                 try:
                     with transaction.atomic():
                         enrollment = CourseEnrollment.objects.select_for_update().get(pk=enrollment.pk)
-                        enrollment.payment_status = 'paid'
-                        enrollment.paid_amount = Decimal('0')
-                        enrollment.paid_at = timezone.now()
-                        enrollment.save()
-                        enrollment._create_bookings()
+                        if enrollment.payment_status != 'paid':
+                            enrollment.payment_status = 'paid'
+                            enrollment.paid_amount = Decimal('0')
+                            enrollment.paid_at = timezone.now()
+                            enrollment.save()
+                            enrollment._create_bookings()
+                            notify_teacher_purchase(enrollment.student, enrollment.course.subject.teacher)
                 except Exception:
                     logger.exception('Could not finalize free course enrollment_id=%s', enrollment.id)
                     return Response({'error': 'خطا در ثبت دوره رایگان'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
@@ -12518,6 +12528,7 @@ class CoursePaymentCallbackAPIView(APIView):
                     enrollment.payment_ref = str(track_id)
                     enrollment.paid_amount = paid_amount
                     enrollment.save()
+                    notify_teacher_purchase(enrollment.student, enrollment.course.subject.teacher)
         except Exception:
             logger.exception('Database error finalizing course payment enrollment_id=%s', enrollment.id)
             return self._redirect(request, 'pending', enrollment.id, 'Payment received; finalization pending')
@@ -12612,6 +12623,7 @@ class ConfirmEnrollmentPaymentView(APIView):
                     enrollment.payment_ref = str(track_id)
                     enrollment.paid_amount = paid_amount
                     enrollment.save()
+                    notify_teacher_purchase(enrollment.student, enrollment.course.subject.teacher)
         except Exception:
             logger.exception('Database error in manual course verify enrollment_id=%s', enrollment.id)
             return Response({'detail': 'پرداخت دریافت شده اما ثبت نهایی موقتاً انجام نشد.'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)

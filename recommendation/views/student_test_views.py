@@ -18,6 +18,7 @@ from django.http import StreamingHttpResponse, HttpResponse
 import re
 from django.core.paginator import Paginator
 from recommendation.selectors import get_last_test_register
+from account.notification_sms import notify_placement_completed
 from recommendation.serializers import PsychologicalTestSerializer
 from recommendation.localization import (
     test_language, localized_text, localized_label, STATUS_LABELS, QUESTION_TYPE_LABELS,
@@ -637,7 +638,9 @@ def psychological_test_submit_api(request, test_id):
         )
 
         result = calculate_test_result(response)
-        create_placement_history_from_result(response, result)
+        assessment = create_placement_history_from_result(response, result)
+        if assessment is not None:
+            notify_placement_completed(user)
         has_result = result is not None
         
         completed_at_jalali = ''
