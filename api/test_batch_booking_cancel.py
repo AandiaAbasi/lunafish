@@ -80,3 +80,47 @@ class BatchBookingCancelTests(TestCase):
         self.assertEqual(response.data['data']['payment_status'], 'failed')
         self.assertFalse(self.batch.bookings.exists())
         self.assertFalse(TeacherAvailability.objects.filter(pk__in=[s.pk for s in self.slots], is_booked=True).exists())
+
+    @patch('api.batch_booking_views.requests.post')
+    def test_verify_without_status_uses_inquiry_for_cancelled_track(self, post):
+        from unittest.mock import Mock
+        self.batch.track_id = '12345'
+        self.batch.save(update_fields=['track_id'])
+        verify = Mock(status_code=200)
+        verify.json.return_value = {'result': 202, 'message': 'transaction failed'}
+        inquiry = Mock(status_code=200)
+        inquiry.json.return_value = {'result': 100, 'status': 3, 'orderId': str(self.batch.pk)}
+        post.side_effect = [verify, inquiry]
+        response = self.client.post(self.url, {}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['data']['payment_status'], 'failed')
+        self.assertFalse(self.batch.bookings.exists())
+        self.assertTrue(post.call_args_list[1].args[0].endswith('/inquiry'))
+
+    @patch('api.batch_booking_views.requests.post')
+    def test_still_payable_track_is_not_released(self, post):
+        from unittest.mock import Mock
+        self.batch.track_id = '12345'
+        self.batch.save(update_fields=['track_id'])
+        verify = Mock(status_code=200)
+        verify.json.return_value = {'result': 202}
+        inquiry = Mock(status_code=200)
+        inquiry.json.return_value = {'result': 100, 'status': -1}
+        post.side_effect = [verify, inquiry]
+        response = self.client.post(self.url, {}, format='json')
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertEqual(self.batch.bookings.count(), 3)
+
+    @patch('api.batch_booking_views.requests.post')
+    def test_inquiry_for_other_order_does_not_release_slots(self, post):
+        from unittest.mock import Mock
+        self.batch.track_id = '12345'
+        self.batch.save(update_fields=['track_id'])
+        verify = Mock(status_code=200)
+        verify.json.return_value = {'result': 202}
+        inquiry = Mock(status_code=200)
+        inquiry.json.return_value = {'result': 100, 'status': 3, 'orderId': str(self.batch.pk + 1)}
+        post.side_effect = [verify, inquiry]
+        response = self.client.post(self.url, {}, format='json')
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertEqual(self.batch.bookings.count(), 3)

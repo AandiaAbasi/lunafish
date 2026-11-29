@@ -235,6 +235,33 @@ def _release_unpaid_batch(batch):
     return 'failed'
 
 
+def _inquire(batch):
+    """Ask the same configured Zibal gateway for the actual transaction status."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    verify_url = urlsplit(settings.ZIBAL_VERIFY_URL)
+    path = verify_url.path.rstrip('/')
+    if not path.endswith('/verify'):
+        raise ValueError('Unexpected Zibal verify URL')
+    inquiry_url = urlunsplit(verify_url._replace(path=path.rsplit('/', 1)[0] + '/inquiry'))
+    response = requests.post(inquiry_url, json={
+        'merchant': settings.ZIBAL_MERCHANT_ID, 'trackId': batch.track_id,
+    }, timeout=10)
+    if response.status_code != 200:
+        logger.warning('Batch inquiry HTTP %s batch_id=%s', response.status_code, batch.pk)
+        return None
+    data = _zibal_json(response)
+    logger.info('Batch inquiry batch_id=%s result=%s status=%s',
+                batch.pk, data.get('result'), data.get('status'))
+    if str(data.get('result')) != '100':
+        return None
+    if data.get('orderId') not in (None, '') and str(data['orderId']) != str(batch.pk):
+        return None
+    if data.get('trackId') not in (None, '') and str(data['trackId']) != batch.track_id:
+        return None
+    return data
+
+
 def _verify(batch):
     """Only trust a response for the server-stored track, not callback flags."""
     if batch.payment_status != 'not_paid' or not batch.track_id:
@@ -247,16 +274,34 @@ def _verify(batch):
     data = _zibal_json(response)
     if data.get('orderId') not in (None, '') and str(data['orderId']) != str(batch.pk):
         return 'not_paid'
-    result = data.get('result')
-    if result in (100, 201):
-        if data.get('amount') is None or _zibal_rial_to_toman(data['amount']) != batch.total_amount:
+    result = str(data.get('result'))
+    logger.info('Batch verify batch_id=%s result=%s status=%s', batch.pk, result, data.get('status'))
+    if result in ('100', '201') and data.get('amount') is not None:
+        if _zibal_rial_to_toman(data['amount']) != batch.total_amount:
+            logger.error('Batch verified amount mismatch batch_id=%s', batch.pk)
             return 'not_paid'
         _finalize(batch)
         return 'paid'
-    # Retain uncertain or awaiting-payment transactions for retry. Release only
-    # after the gateway itself explicitly confirms cancellation.
-    if result == 202 and str(data.get('status')) == '3':
+    if result == '202' and str(data.get('status')) == '3':
         return _release_unpaid_batch(batch)
+    # Verify can return 202 without a status, or 201 without the original
+    # amount. Inquiry distinguishes a cancelled track from a payable one.
+    if result not in ('100', '201', '202'):
+        return 'not_paid'
+    inquiry = _inquire(batch)
+    if inquiry is None:
+        return 'not_paid'
+    gateway_status = str(inquiry.get('status'))
+    if result == '202' and gateway_status == '3':
+        return _release_unpaid_batch(batch)
+    if gateway_status == '1' and inquiry.get('amount') is not None:
+        if _zibal_rial_to_toman(inquiry['amount']) != batch.total_amount:
+            logger.error('Batch inquiry amount mismatch batch_id=%s', batch.pk)
+            return 'not_paid'
+        _finalize(batch)
+        return 'paid'
+    # A track still awaiting payment (-1), an unverified payment (2),
+    # and unknown states must not release slots or create another payment.
     return 'not_paid'
 
 
@@ -323,7 +368,7 @@ class CancelBatchBookingAPIView(APIView):
                         # is confirmed, release; otherwise keep it recoverable.
                         state = _verify(batch)
                         if state == 'not_paid':
-                            return error(_('وضعیت پرداخت هنوز نهایی نشده است. ابتدا پرداخت را در درگاه لغو کنید و دوباره تلاش کنید.'), 409)
+                            return error(_('وضعیت تراکنش زیبال هنوز قطعی نیست. رزرو محفوظ است؛ لطفاً دوباره وضعیت پرداخت را بررسی کنید.'), 409)
                     else:
                         _release_unpaid_batch(batch)
                 return Response({'success': True, 'data': batch_data(batch)})
