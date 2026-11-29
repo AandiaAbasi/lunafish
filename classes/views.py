@@ -487,6 +487,26 @@ class OnlineClassViewSet(viewsets.ModelViewSet):
                     defaults={'status': 'present'},
                 )
 
+        publish_to_class(
+            str(class_instance.id),
+            'participant.joined',
+            self._participant_payload(user, role, enrollment, class_instance=class_instance),
+        )
+        student_joined.send(sender=ClassEnrollment, class_instance=class_instance, student=user)
+        return self._connection_payload(class_instance, user, teacher_participant, enrollment)
+
+    @action(detail=True, methods=['post'], url_path='connection-refresh')
+    def connection_refresh(self, request, pk=None):
+        """Refresh active classroom credentials without joining again or broadcasting presence."""
+        class_instance = self.get_object()
+        if class_instance.status != OnlineClass.STATUS_ACTIVE:
+            return Response({'code': 'class_inactive', 'error': 'Class is no longer active'}, status=status.HTTP_409_CONFLICT)
+        teacher_participant, enrollment, error = self._ensure_participant(class_instance)
+        if error:
+            return Response({'code': 'class_access_revoked', 'error': 'Class access is no longer active'}, status=status.HTTP_403_FORBIDDEN)
+        return self._connection_payload(class_instance, request.user, teacher_participant, enrollment)
+
+    def _connection_payload(self, class_instance, user, teacher_participant, enrollment):
         if teacher_participant:
             permissions = {
                 'consume': True,
@@ -506,13 +526,7 @@ class OnlineClassViewSet(viewsets.ModelViewSet):
             }
             can_draw = False
 
-        publish_to_class(
-            str(class_instance.id),
-            'participant.joined',
-            self._participant_payload(user, role, enrollment, class_instance=class_instance),
-        )
         participants = self._participants(class_instance)
-        student_joined.send(sender=ClassEnrollment, class_instance=class_instance, student=user)
 
         return Response({
             'class': self._class_payload(class_instance),
