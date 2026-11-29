@@ -3121,6 +3121,8 @@ class CreateClassBookingAPIView(APIView):
                 )
 
                 if existing_booking:
+                    if existing_booking.batch_id:
+                        return Response({'error': _('این زمان در یک خرید گروهی ثبت شده است')}, status=status.HTTP_409_CONFLICT)
                     response_serializer = ClassBookingSerializer(existing_booking)
                     booking_data = dict(response_serializer.data)
 
@@ -3370,6 +3372,8 @@ class UpdateBookingStatusAPIView(APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
         
+        if booking.batch_id and booking.payment_status != 'paid':
+            return Response({'error': _('وضعیت پرداخت خرید گروهی هنوز نهایی نشده است')}, status=status.HTTP_409_CONFLICT)
         new_status = request.data.get('status')
         valid_statuses = ['reserved', 'completed', 'cancelled', 'no_show']
         
@@ -3429,6 +3433,9 @@ class CancelBookingAPIView(APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
         
+        if booking.batch_id and booking.payment_status != 'paid':
+            return Response({'error': _('وضعیت پرداخت خرید گروهی هنوز نهایی نشده است')}, status=status.HTTP_409_CONFLICT)
+
         # تنها رزروهای "reserved" می‌توانند لغو شوند
         if booking.status != 'reserved':
             return Response(
@@ -3486,6 +3493,8 @@ class InitiatePaymentAPIView(APIView):
         if request.user.role != 'user' or booking.student_id != request.user.id:
             return Response({'error': _('شما دسترسی ندارید')}, status=status.HTTP_403_FORBIDDEN)
 
+        if booking.batch_id:
+            return Response({'error': _('پرداخت این جلسه از طریق خرید گروهی انجام می‌شود')}, status=status.HTTP_400_BAD_REQUEST)
         if booking.payment_status in ['paid', 'partial']:
             return Response({'error': _('این رزرو قبلاً پرداخت شده است')}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -3658,6 +3667,8 @@ class PaymentCallbackAPIView(APIView):
         except (ClassBooking.DoesNotExist, ValueError, TypeError):
             return Response({'error': _('رزرو یافت نشد')}, status=status.HTTP_400_BAD_REQUEST)
 
+        if booking.batch_id:
+            return Response({'error': _('این رزرو متعلق به خرید گروهی است')}, status=status.HTTP_400_BAD_REQUEST)
         if booking.payment_status == 'paid':
             return self._redirect(request, 'success', booking.id)
 
