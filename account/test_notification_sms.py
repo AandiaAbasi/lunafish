@@ -105,7 +105,7 @@ class NotificationSMSTests(TestCase):
             request = factory.post('/', {'booking_id': booking.pk}, format='json')
             force_authenticate(request, user=self.student)
             with self.captureOnCommitCallbacks(execute=True):
-                response = InitiatePaymentAPIView.as_view()(request)
+                response = InitiatePaymentAPIView.as_view()(request, booking_id=booking.pk)
             booking.refresh_from_db()
             self.assertEqual(booking.payment_status, 'paid', response.data)
         self.assert_sms('09351234567', 446437)
