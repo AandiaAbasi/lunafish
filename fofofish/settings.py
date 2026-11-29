@@ -400,3 +400,8 @@ DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='info@lunafish.app')
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 DATA_UPLOAD_MAX_NUMBER_FIELDS = 10000
+
+# Optional self-hosted error monitoring; no DSN means no Sentry client.
+from .sentry_config import init_sentry
+
+init_sentry()
