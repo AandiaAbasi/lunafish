@@ -8,26 +8,40 @@ from . import conf
 logger = logging.getLogger(__name__)
 
 
-def _publish(channel: str, data: dict) -> bool:
+def _command(method: str, params: dict) -> bool:
     if not conf.CENTRIFUGO_API_URL or not conf.CENTRIFUGO_API_KEY:
-        logger.info('[Centrifugo] skipped publish to %s because it is not configured', channel)
+        logger.warning('[Centrifugo] %s skipped: API not configured', method)
         return False
 
     try:
         response = requests.post(
             conf.CENTRIFUGO_API_URL,
-            json={'method': 'publish', 'params': {'channel': channel, 'data': data}},
+            json={'method': method, 'params': params},
             headers={'Authorization': f'apikey {conf.CENTRIFUGO_API_KEY}', 'Content-Type': 'application/json'},
             timeout=3,
         )
-    except Exception as exc:
-        logger.warning('[Centrifugo] publish error: %s', exc)
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict) or payload.get('error') or 'result' not in payload:
+            logger.warning('[Centrifugo] %s failed: %s', method, str(payload)[:200])
+            return False
+        return True
+    except (requests.RequestException, ValueError) as exc:
+        logger.warning('[Centrifugo] %s failed: %s', method, exc)
         return False
 
-    if response.status_code == 200:
-        return True
-    logger.warning('[Centrifugo] publish failed: %s %s', response.status_code, response.text[:200])
-    return False
+
+def _publish(channel: str, data: dict) -> bool:
+    return _command('publish', {'channel': channel, 'data': data})
+
+
+def clear_class_whiteboard(class_id: str) -> bool:
+    # Only the normal classroom's board, never the guest namespace.
+    channel = f'whiteboard:class:{class_id}'
+    if not _command('history_remove', {'channel': channel}):
+        return False
+    # Broadcast the clear on the same ordered stream as drawing operations.
+    return _publish(channel, {'type': 'clear'})
 
 
 def publish_to_class(class_id: str, event: str, data: dict) -> bool:

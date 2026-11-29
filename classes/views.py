@@ -11,7 +11,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from zoneinfo import ZoneInfo
 from . import conf
-from .broadcast import publish_to_class, publish_to_user
+from .broadcast import clear_class_whiteboard, publish_to_class, publish_to_user
 from .models import ClassAttachment, ClassEnrollment, ClassMessage, ClassReaction, HandRaise, OnlineClass, TeacherArchivedFile, TeacherArchiveFolder
 from .serializers import (
     ClassAttachmentSerializer,
@@ -1054,7 +1054,13 @@ class OnlineClassViewSet(viewsets.ModelViewSet):
         teacher_error = self._ensure_teacher(class_instance)
         if teacher_error:
             return teacher_error
-        publish_to_class(str(pk), 'whiteboard.cleared', {})
+        if not clear_class_whiteboard(str(class_instance.id)):
+            return Response(
+                {'detail': 'Unable to clear whiteboard history. Please retry.'},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        # Legacy clients also consume this control event.
+        publish_to_class(str(class_instance.id), 'whiteboard.cleared', {})
         return Response({'ok': True})
     
     @action(detail=False, methods=['get'], url_path='next')
