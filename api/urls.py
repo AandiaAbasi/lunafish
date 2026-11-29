@@ -75,6 +75,7 @@ urlpatterns = [
     path('class-booking/batch/create/', batch_booking_views.CreateBatchBookingAPIView.as_view(), name='batch_booking_create'),
     path('class-booking/batch/<int:batch_id>/initiate-payment/', batch_booking_views.InitiateBatchPaymentAPIView.as_view(), name='batch_booking_initiate'),
     path('class-booking/batch/<int:batch_id>/payment-status/', batch_booking_views.BatchPaymentStatusAPIView.as_view(), name='batch_booking_status'),
+    path('class-booking/batch/<int:batch_id>/cancel/', batch_booking_views.CancelBatchBookingAPIView.as_view(), name='batch_booking_cancel'),
     path('class-booking/batch/payment/callback/', batch_booking_views.BatchPaymentCallbackAPIView.as_view(), name='batch_booking_callback'),
     path('my-bookings/', views.StudentBookingsListAPIView.as_view(), name='student_bookings_list'),
     path('teacher/bookings/', views.TeacherBookingsListAPIView.as_view(), name='teacher_bookings_list'),
