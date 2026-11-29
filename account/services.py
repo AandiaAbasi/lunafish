@@ -16,6 +16,7 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 from .models import OTP, VerificationToken
+from .notification_sms import notify_student_registered
 from .utils import send_sms, send_teacher_sms, convert_persian_to_english
 
 try:
@@ -347,6 +348,7 @@ def complete_registration(verification_token: str, username: str = None, passwor
 
     token.is_used = True
     token.save(update_fields=['is_used', 'updated_at'])
+    notify_student_registered(user)
     return True, user
 
 
