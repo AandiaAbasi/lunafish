@@ -54,6 +54,7 @@ def batch_data(batch):
         'final_price': str(batch.total_amount),
         'payment_status': batch.payment_status,
         'is_paid': batch.payment_status == 'paid',
+        'has_payment_track': bool(batch.track_id),
     }
 
 
@@ -215,6 +216,25 @@ def _redirect(request, batch_id, state):
     return HttpResponseRedirect(url + '?' + urlencode({'status': state, 'orderId': f'batch-{batch_id}'}))
 
 
+def _release_unpaid_batch(batch):
+    """Release every unpaid slot atomically; the caller holds the batch lock."""
+    if batch.payment_status != 'not_paid':
+        return batch.payment_status
+    ids = list(batch.bookings.values_list('availability_id', flat=True))
+    slots = list(TeacherAvailability.objects.select_for_update().filter(pk__in=ids).order_by('pk'))
+    bookings = list(batch.bookings.select_for_update().order_by('pk'))
+    if any(b.payment_status != 'not_paid' or b.status != 'reserved' for b in bookings):
+        raise ValueError('Cannot release a batch containing finalized bookings')
+    batch.bookings.all().delete()
+    for slot in slots:
+        slot.is_booked = False
+        slot.is_available = not slot.is_expired and not slot.is_past()
+        slot.save(update_fields=['is_booked', 'is_available'])
+    batch.payment_status = 'failed'
+    batch.save(update_fields=['payment_status'])
+    return 'failed'
+
+
 def _verify(batch):
     """Only trust a response for the server-stored track, not callback flags."""
     if batch.payment_status != 'not_paid' or not batch.track_id:
@@ -236,15 +256,7 @@ def _verify(batch):
     # Retain uncertain or awaiting-payment transactions for retry. Release only
     # after the gateway itself explicitly confirms cancellation.
     if result == 202 and str(data.get('status')) == '3':
-        bookings = list(batch.bookings.select_for_update().order_by('pk'))
-        if any(b.payment_status != 'not_paid' for b in bookings):
-            return 'not_paid'
-        ids = [b.availability_id for b in bookings]
-        batch.bookings.all().delete()
-        TeacherAvailability.objects.filter(pk__in=ids).update(is_booked=False, is_available=True)
-        batch.payment_status = 'failed'
-        batch.save(update_fields=['payment_status'])
-        return 'failed'
+        return _release_unpaid_batch(batch)
     return 'not_paid'
 
 
@@ -290,3 +302,34 @@ class BatchPaymentStatusAPIView(APIView):
         except Exception:
             logger.exception('Batch status verification pending batch_id=%s', batch_id)
             return error(_('بررسی پرداخت موقتاً امکان‌پذیر نیست'), 503)
+
+
+class CancelBatchBookingAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, batch_id):
+        if request.user.role != 'user':
+            return error(_('شما دسترسی ندارید'), 403)
+        try:
+            with transaction.atomic():
+                batch = ClassBookingBatch.objects.select_for_update().filter(
+                    pk=batch_id, student=request.user).first()
+                if batch is None:
+                    return error(_('رزرو یافت نشد'), 404)
+                if batch.payment_status == 'not_paid':
+                    if batch.track_id:
+                        # A payable gateway track must not be discarded blindly.
+                        # If Verify confirms payment, finalize; if cancellation
+                        # is confirmed, release; otherwise keep it recoverable.
+                        state = _verify(batch)
+                        if state == 'not_paid':
+                            return error(_('وضعیت پرداخت هنوز نهایی نشده است. ابتدا پرداخت را در درگاه لغو کنید و دوباره تلاش کنید.'), 409)
+                    else:
+                        _release_unpaid_batch(batch)
+                return Response({'success': True, 'data': batch_data(batch)})
+        except (requests.RequestException, ValueError):
+            logger.exception('Could not confirm cancellation batch_id=%s', batch_id)
+            return error(_('بررسی وضعیت پرداخت موقتاً امکان‌پذیر نیست'), 503)
+        except Exception:
+            logger.exception('Batch cancellation failed batch_id=%s', batch_id)
+            return error(_('خطای داخلی سرور در لغو رزرو'), 500)
